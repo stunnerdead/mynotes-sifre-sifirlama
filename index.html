@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Şifre sıfırlama — MyNotes – How I Feel</title>
+<!--
+  Cihazdan bağımsız şifre sıfırlama sayfası.
+
+  NEDEN VAR: Uygulama içindeki sıfırlama, akışı uygulamanın başlatmasına
+  dayanır. supabase_flutter PKCE kullandığı için kod doğrulayıcı yalnızca
+  isteği yapan cihazda saklanır; dönüş adresi de bir uygulama şemasıdır
+  (com.mynotes.howifeel://). Bu yüzden telefonda başlayan bir sıfırlama
+  bilgisayarda tamamlanamaz. Bu sayfa isteği tarayıcıdan başlatır; Supabase
+  implicit akışa düşer ve bağlantı #access_token=... ile geri döner, o token
+  cihaza bağlı değildir. Uygulamada hiçbir değişiklik gerekmez.
+
+  BURADA ANAHTAR YOKTUR: Sayfa Supabase'e doğrudan konuşmaz, kendi
+  Edge Function'ımıza (supabase/functions/reset-password) JSON isteği atar.
+  Anon anahtar sunucuda kalır. Sebebi: sayfa herkese açık bir depoda durmak
+  zorunda (*.supabase.co altında HTML sunulamıyor, netlify.app Türkiye'den
+  erişilemiyor), anahtarı orada göstermenin gereği yok.
+
+  KURULUM: API_URL aşağıda fonksiyonun adresine ayarlanır. Fonksiyon tarafında
+  RESET_PAGE_URL bu sayfanın adresi olmalıdır (hem CORS izni hem dönüş adresi).
+-->
+<style>
+  :root {
+    --bg: #F8F9FA; --text: #1A1C1E; --surface: #EFF1F4; --accent: #C26D4C;
+    --accent-soft: #F0E5E2; --accent-ink: #6B3C2A;
+    --err: #B3402A; --ok: #2F7D4F; --muted: rgba(26,28,30,.6);
+    --line: rgba(26,28,30,.14);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #181A1B; --text: #E3E1DE; --surface: #242729; --accent: #D96B43;
+      --accent-soft: #332521; --accent-ink: #E4977B;
+      --err: #FF8A8A; --ok: #8ED99B; --muted: rgba(227,225,222,.6);
+      --line: rgba(227,225,222,.14);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: var(--bg); color: var(--text); padding: 20px;
+    font-family: Archivo, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .card {
+    width: 100%; max-width: 420px; background: var(--surface);
+    border-radius: 22px; padding: 28px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.18);
+  }
+  .badge {
+    width: 76px; height: 76px; border-radius: 50%; margin: 0 auto 16px;
+    background: var(--accent-soft); display: grid; place-items: center;
+    font-size: 34px;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; text-align: center; letter-spacing: -.4px; }
+  p.sub { margin: 0 0 22px; font-size: 13px; line-height: 1.55; color: var(--muted); text-align: center; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+  input {
+    width: 100%; background: var(--bg); color: inherit; font: inherit;
+    border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px 14px; font-size: 14px; margin-bottom: 14px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  button {
+    width: 100%; background: var(--accent); color: #fff; border: 0;
+    border-radius: 14px; padding: 13px; font: inherit; font-size: 14px;
+    font-weight: 800; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .msg { margin-top: 16px; font-size: 13px; line-height: 1.55; }
+  .msg.err { color: var(--err); }
+  .msg.ok { color: var(--ok); }
+  .note {
+    margin-top: 20px; padding: 14px; border-radius: 14px;
+    background: var(--accent-soft); color: var(--accent-ink);
+    font-size: 12px; line-height: 1.6;
+  }
+  .note ul { margin: 0; padding-left: 18px; }
+  .foot { margin-top: 18px; text-align: center; font-size: 11px; color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">🔑</div>
+    <h1>Şifreni sıfırla</h1>
+    <p class="sub" id="sub">MyNotes – How I Feel hesabının e-posta adresini gir; sıfırlama bağlantısını gönderelim.</p>
+
+    <!-- 1. adım: e-posta iste -->
+    <form id="request-form">
+      <label for="email">E-posta</label>
+      <input id="email" type="email" autocomplete="email" required placeholder="ornek@mail.com">
+      <button id="request-btn" type="submit">Sıfırlama Bağlantısı Gönder</button>
+    </form>
+
+    <!-- 2. adım: yeni şifre (bağlantıyla gelindiğinde) -->
+    <form id="reset-form" hidden>
+      <label for="p1">Yeni şifre</label>
+      <input id="p1" type="password" autocomplete="new-password" required minlength="6" placeholder="En az 6 karakter">
+      <label for="p2">Yeni şifre (tekrar)</label>
+      <input id="p2" type="password" autocomplete="new-password" required minlength="6">
+      <button id="reset-btn" type="submit">Şifreyi Kaydet</button>
+    </form>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="note">
+      <ul>
+        <li>Bağlantı tek kullanımlıktır ve kısa süre geçerlidir.</li>
+        <li>Bu sayfayı bilgisayarda da telefonda da kullanabilirsin.</li>
+        <li>Günlük şifren ayrıdır; bu değişiklikten etkilenmez.</li>
+      </ul>
+    </div>
+
+    <p class="foot">MyNotes – How I Feel</p>
+  </main>
+
+<script>
+  // Sıfırlama API'si. Burada anahtar YOKTUR; anon anahtar fonksiyonun
+  // içinde, sunucu tarafında durur.
+  const API_URL =
+    "https://szhofefocnlagrvucugz.supabase.co/functions/v1/reset-password";
+
+  const msg = document.getElementById('msg');
+  const sub = document.getElementById('sub');
+  const requestForm = document.getElementById('request-form');
+  const resetForm = document.getElementById('reset-form');
+
+  function say(text, kind) {
+    msg.className = 'msg' + (kind ? ' ' + kind : '');
+    msg.textContent = text;
+  }
+
+  // Supabase dönüşü adresin # kısmında gelir.
+  const frag = new URLSearchParams(location.hash.slice(1));
+  const accessToken = frag.get('access_token');
+  const fragError = frag.get('error_description') || frag.get('error');
+
+  if (fragError) {
+    say(decodeURIComponent(fragError.replace(/\+/g, ' ')) +
+        ' — bağlantı tek kullanımlıktır ve süresi dolmuş olabilir. Aşağıdan yeni bir tane iste.', 'err');
+  } else if (accessToken) {
+    // Bağlantıyla gelindi: doğrudan yeni şifreyi sor.
+    requestForm.hidden = true;
+    resetForm.hidden = false;
+    sub.textContent = 'Bağlantı doğrulandı. Hesabın için yeni bir şifre belirle.';
+    // Token'ı adres çubuğunda ve geçmişte bırakmayalım.
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+
+  requestForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('email').value.trim();
+    const btn = document.getElementById('request-btn');
+    btn.disabled = true;
+    say('Gönderiliyor…');
+
+    try {
+      // Dönüş adresi sunucuda sabit; buradan gönderilmez.
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'request', email: email }),
+      });
+
+      if (res.ok) {
+        // Adres kayıtlı olsa da olmasa da aynı mesaj: aksi halde hangi
+        // e-postaların sistemde olduğu dışarıdan öğrenilebilirdi.
+        say('Bu adres kayıtlıysa sıfırlama bağlantısı gönderildi. ' +
+            'Gelen kutunu kontrol et ve bağlantıya bu sayfadan devam et.', 'ok');
+      } else {
+        const body = await res.json().catch(() => ({}));
+        const m = (body.msg || body.error_description || body.message || '').toLowerCase();
+        if (res.status === 429 || m.includes('rate limit')) {
+          say('Çok fazla deneme yapıldı. Biraz bekleyip tekrar dene.', 'err');
+        } else {
+          say('Gönderilemedi: ' + (body.error || res.status), 'err');
+        }
+        btn.disabled = false;
+      }
+    } catch (err) {
+      say('İstek başarısız: ' + err.message, 'err');
+      btn.disabled = false;
+    }
+  });
+
+  resetForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const p1 = document.getElementById('p1').value;
+    const p2 = document.getElementById('p2').value;
+    const btn = document.getElementById('reset-btn');
+
+    if (p1 !== p2) return say('Şifreler eşleşmiyor.', 'err');
+    if (p1.length < 6) return say('Şifre en az 6 karakter olmalı.', 'err');
+
+    btn.disabled = true;
+    say('Kaydediliyor…');
+
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update',
+          accessToken: accessToken,
+          password: p1,
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        resetForm.hidden = true;
+        sub.textContent = '';
+        say('Şifren güncellendi' + (data.email ? ' (' + data.email + ')' : '') +
+            '. Artık uygulamada bu şifreyle giriş yapabilirsin.', 'ok');
+      } else {
+        const body = await res.json().catch(() => ({}));
+        say('Güncellenemedi: ' + (body.error || res.status) +
+            (res.status === 401 ? ' — bağlantının süresi dolmuş olabilir, yeni bir tane iste.' : ''), 'err');
+        btn.disabled = false;
+      }
+    } catch (err) {
+      say('İstek başarısız: ' + err.message, 'err');
+      btn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
